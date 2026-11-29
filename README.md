@@ -155,7 +155,7 @@ CreateProcess(DEBUG_ONLY_THIS_PROCESS) → OpenProcess → ReadProcessMemory
 
 自行核验：源码全量在仓库，可 `dotnet build` 自己编译对比；`publish/Breccia.exe` 的 SHA256 见发布提交说明。
 
-静态两个标签（`STRUCTURE` / `REVERSE`）不碰目标进程，只读取文件，不会被行为引擎拦截。
+静态三个标签（`STRUCTURE` / `REVERSE` / `APK`）不碰目标进程，只读取文件，不会被行为引擎拦截。
 
 ## 工程结构
 
