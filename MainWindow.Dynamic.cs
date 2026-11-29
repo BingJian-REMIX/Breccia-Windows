@@ -31,6 +31,7 @@ public partial class MainWindow
     // ---- tab plumbing ----
 
     private void TabDynamic_Click(object sender, RoutedEventArgs e) => SetTab(2);
+    private void TabApk_Click(object sender, RoutedEventArgs e) => SetTab(3);
 
     private void ApplyTabLayout()
     {

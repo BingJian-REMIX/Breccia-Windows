@@ -84,6 +84,8 @@ public sealed class AnalysisReport
     public int ReInstructionCount { get; set; }
     public int ReStringCount { get; set; }
     public int ReXrefCount { get; set; }
+    public bool IsApk { get; set; }
+    public ApkSummary? Apk { get; set; }
     public string ReSummary =>
         $"{ReFunctionCount} functions / {ReInstructionCount} instructions / {ReStringCount} strings / {ReXrefCount} sensitive xrefs";
 }

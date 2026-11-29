@@ -1,8 +1,8 @@
 # BRECCIA // PE STRUCTURE & SECURITY INSPECTOR
 
-Windows PE 结构、安全透视、静态逆向与动态调试工具。C# / WPF。静态部分只读解析；动态部分由你显式 `LAUNCH` / `ATTACH` 才会运行目标。
+Windows PE 结构、安全透视、静态/动态逆向与 Android APK 静态逆向工具。C# / WPF。静态部分只读解析；动态部分由你显式 `LAUNCH` / `ATTACH` 才会运行目标。
 
-NuGet 依赖：**PeNet 6.1.2**（PE 结构解析）、**Iced 1.22.0**（x86/x64 反汇编，纯托管无原生 DLL）。
+NuGet 依赖：**PeNet 6.1.2**（PE 结构解析）、**Iced 1.22.0**（x86/x64 反汇编，纯托管无原生 DLL）。APK 的 ZIP / AXML / DEX 解析全部手写，无新增依赖。
 UI、主题、交互全部原生 WPF，无第三方控件库 / MVVM 框架。
 
 ## 环境要求
@@ -59,6 +59,7 @@ dotnet publish Breccia.csproj -c Release -r win-x64 --self-contained false \
 | `STRUCTURE` | PE 结构、安全透视、风险摘要 |
 | `REVERSE` | 反汇编、函数、IAT 交叉引用、字符串 |
 | `DYNAMIC` | 内置调试器：启动 / 附加、断点、单步、寄存器、内存 |
+| `APK` | Android 包静态逆向：Manifest、权限、DEX、敏感 API、签名 |
 
 ## 分析能力
 
@@ -108,6 +109,27 @@ dotnet publish Breccia.csproj -c Release -r win-x64 --self-contained false \
 
 **动态调试会真实执行目标进程。不可信样本请放进虚拟机 / 快照。** 断点写入会改动目标代码页，移除断点或结束会话即还原。
 
+
+## APK 静态逆向（`APK` 标签）
+
+拖入 `.apk` / `.aab` 或命令行传入，程序按魔数 + ZIP 内容自动识别并切到 `APK` 标签（`Ctrl+4` 可手动切换）。
+
+| 分组 | 内容 |
+|---|---|
+| OVERVIEW | 包名、版本、SDK、大小/压缩比、SHA256/SHA1/MD5 |
+| MANIFEST | 二进制 AXML 解码：package / version / sdk / application / label，以及 `debuggable`、`allowBackup`、`usesCleartextTraffic`、`networkSecurityConfig` |
+| PERMISSIONS | 所有 `uses-permission`，按危险级别分级（CRITICAL/HIGH 红字、MEDIUM 橙字） |
+| COMPONENTS | activity / service / receiver / provider，标出 `exported` 与保护权限 |
+| INTENT ACTIONS | 去重后的 intent-filter action |
+| DEX | 每个 classes*.dex 的格式、字符串/类型/方法/类数量，抽样类清单与 Dalvik 反汇编 |
+| SENSITIVE API | 在 DEX method_ids 中匹配 23 个敏感调用（Runtime.exec、DexClassLoader、getDeviceId、addJavascriptInterface、System.load 等） |
+| SIGNATURE | v1 证书 subject / issuer / 有效期 / 序列号 / SHA256 / 自签标记，v2/v3 signing block 检测 |
+| NATIVE LIBS | 按 ABI 分组的 `.so`，大小与 CRC |
+| PACKAGE CONTENTS | 顶层目录分布、stored 条目、路径穿越/可执行/JS 等异常条目 |
+| RISK | 0–100 风险分：debuggable、危险权限、导出组件、敏感 API、无签名 |
+
+实现说明：AXML 按 `RES_XML_TYPE` chunk 逐层解析（字符串池支持 UTF-8/UTF-16 与 MUTF-8）；DEX 只读 header tables + class_defs + code_item，指令反汇编覆盖常用 Dalvik opcode，未知 opcode 回退为 `opXX` + 原始字节码。全程不执行 APK 内任何代码。
+
 ## 杀软误报（必读）
 
 程序本身实现了一个调试器，运行时的调用序列是：
@@ -140,6 +162,7 @@ CreateProcess(DEBUG_ONLY_THIS_PROCESS) → OpenProcess → ReadProcessMemory
 | 文件 | 职责 |
 |---|---|
 | `PeAnalyzer.cs` | 纯数据层：模型 + PE 解析 + 安全规则 + 风险评分 |
+| `ApkAnalyzer.cs` | APK 数据层：ZIP / AXML / DEX 解析、权限与敏感 API 规则、签名与风险评分 |
 | `ReAnalyzer.cs` | 逆向数据层：反汇编、函数识别、IAT 交叉引用、字符串、指纹、Rich header、overlay、熵图、异常 |
 | `Dyn/NativeDebug.cs` | Win32 调试 API 的 P/Invoke 与结构布局（`DEBUG_EVENT`、`CONTEXT`、`MEMORY_BASIC_INFORMATION`） |
 | `Dyn/DebugSession.cs` | 调试引擎：事件循环、断点、单步、上下文、内存、动态 IAT 解析、导出 |
@@ -163,6 +186,9 @@ PeNet 的集合属性可空且 lazy 解析对畸形 PE 会抛异常，所有可�
 - 导出表 > 500 项、重定位 > 25 块在树内截断显示。
 - 动态调试不做：内存 dump 重建 PE（unpacking）、调用栈回溯、硬件断点、全量 trace、多线程独立控制（停在任何事件时全部线程都被系统挂起，只读当前线程上下文）。
 - 动态调试只支持 x86 / x64；ARM64 目标无法启动 / 附加。
+- APK 不解析 `resources.arsc` 资源表，也不做 smali 级完整语法还原（仅常用 opcode 反汇编 + `opXX` 回退）。
+- APK 的类清单取方法数前 60、每个 dex 抽样前 6 个类 × 5 个方法 × 14 条指令；敏感 API 与方法总数是全量扫描。
+- APK 风险分是启发式：普通应用因 INTERNET / 存储权限和导出组件会得 MEDIUM/HIGH，不代表恶意。
 - `ATTACH` 对其它用户的进程需要 `SeDebugPrivilege`（本程序未提权，未提权时附加会失败）。
 - 内存视图每次读取 256 字节；反汇编窗口 22 条指令；不跟随跨页指令。
 - 未接入在线查毒、YARA 引擎、MVVM 框架或单元测试。

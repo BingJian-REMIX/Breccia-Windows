@@ -87,12 +87,15 @@ public partial class MainWindow : Window
             return;
         }
 
-        var source = _activeTab == 0 ? _report.Nodes : _report.ReNodes;
+        var source = _activeTab == 1 ? _report.ReNodes : _report.Nodes;
         if (source.Count == 0)
         {
-            string msg = _activeTab == 0
-                ? "// NO STRUCTURE DATA"
-                : "// NO REVERSE DATA (unsupported architecture or stripped image)";
+            string msg = _activeTab switch
+            {
+                1 => "// NO REVERSE DATA (unsupported architecture or stripped image)",
+                3 => "// NO APK DATA",
+                _ => "// NO STRUCTURE DATA"
+            };
             ReportTree.Items.Add(Render(new ReportNode { Text = msg, Tone = Tone.Muted }, false));
             FilterCount.Text = "";
             return;
@@ -146,20 +149,26 @@ public partial class MainWindow : Window
         {
             StatusLeft.Text = path;
             StatusRight.Text = "analyzing ...";
-            var report = await Task.Run(() => PeAnalyzer.Analyze(path));
+            byte[] image = await File.ReadAllBytesAsync(path);
+            bool apk = ApkAnalyzer.LooksLikeApk(image, path);
+            var report = await Task.Run(() => apk ? ApkAnalyzer.Analyze(image, path) : PeAnalyzer.Analyze(image, path));
             sw.Stop();
             _report = report;
             RenderReport(SearchBox.Text);
+            if (apk && _activeTab != 3) SetTab(3);
+            else if (!apk && _activeTab == 3) SetTab(0);
             DropTitle.Text = report.FileName;
-            DropHint.Text = $"{report.FileSize:N0} bytes  |  {report.Architecture}  |  RISK {report.RiskLevel} ({report.RiskScore}/100)  |  drop another file to reload";
-            ReportMeta.Text =
-                $"{report.Nodes.Count} groups  |  {report.Findings.Count} findings  |  " +
-                $"{report.ImportCount} imports / {report.ExportCount} exports  |  " +
-                $"RE {report.ReFunctionCount} fn / {report.ReInstructionCount} insn / {report.ReStringCount} str / {report.ReXrefCount} xref";
+            DropHint.Text = $"{report.FileSize:N0} bytes  |  {report.Architecture}  |  RISK {report.RiskLevel} ({report.RiskScore}/100)  |  {(report.IsApk ? "APK static reverse" : "drop another file to reload")}";
+            ReportMeta.Text = report.IsApk
+                ? $"{report.Apk!.Package}  |  {report.Apk.DexCount} dex / {report.Apk.ClassCount:N0} classes / {report.Apk.PermissionCount} permissions ({report.Apk.DangerousPermissionCount} dangerous)  |  {report.Apk.SensitiveApiCount} sensitive API"
+                : $"{report.Nodes.Count} groups  |  {report.Findings.Count} findings  |  " +
+                  $"{report.ImportCount} imports / {report.ExportCount} exports  |  " +
+                  $"RE {report.ReFunctionCount} fn / {report.ReInstructionCount} insn / {report.ReStringCount} str / {report.ReXrefCount} xref";
             StatusLeft.Text = report.FilePath;
-            StatusRight.Text =
-                $"{report.FileSize:N0} B  |  risk {report.RiskScore}/100 {report.RiskLevel}  |  " +
-                $"{report.ReInstructionCount} insn  |  {sw.ElapsedMilliseconds} ms";
+            StatusRight.Text = report.IsApk
+                ? $"{report.FileSize:N0} B  |  risk {report.RiskScore}/100 {report.RiskLevel}  |  {report.Apk!.NativeLibCount} .so  |  {sw.ElapsedMilliseconds} ms"
+                : $"{report.FileSize:N0} B  |  risk {report.RiskScore}/100 {report.RiskLevel}  |  " +
+                  $"{report.ReInstructionCount} insn  |  {sw.ElapsedMilliseconds} ms";
         }
         catch (Exception ex)
         {
@@ -206,6 +215,8 @@ public partial class MainWindow : Window
         TabReverse.BorderBrush = _activeTab == 1 ? Accent : Brushes.Transparent;
         TabDynamic.Foreground = _activeTab == 2 ? Accent : Muted;
         TabDynamic.BorderBrush = _activeTab == 2 ? Accent : Brushes.Transparent;
+        TabApk.Foreground = _activeTab == 3 ? Accent : Muted;
+        TabApk.BorderBrush = _activeTab == 3 ? Accent : Brushes.Transparent;
     }
 
     // ---- commands ----
@@ -215,7 +226,7 @@ public partial class MainWindow : Window
         var dlg = new OpenFileDialog
         {
             Title = "Open PE image",
-            Filter = "PE files (*.exe;*.dll;*.sys;*.drv)|*.exe;*.dll;*.sys;*.drv|All files (*.*)|*.*"
+            Filter = "PE / APK files (*.exe;*.dll;*.sys;*.drv;*.apk;*.aab)|*.exe;*.dll;*.sys;*.drv;*.apk;*.aab|All files (*.*)|*.*"
         };
         if (dlg.ShowDialog(this) == true) Analyze(dlg.FileName);
     }
@@ -261,6 +272,14 @@ public partial class MainWindow : Window
         sb.AppendLine($"MD5        : {r.Md5}");
         sb.AppendLine($"ImpHash    : {r.ImpHash ?? "n/a"}");
         sb.AppendLine($"Risk       : {r.RiskScore}/100 [{r.RiskLevel}]");
+        if (r.IsApk && r.Apk is not null)
+        {
+            sb.AppendLine($"Package    : {r.Apk.Package}  {r.Apk.VersionName} ({r.Apk.VersionCode})");
+            sb.AppendLine($"SDK        : min {r.Apk.MinSdk} / target {r.Apk.TargetSdk}");
+            sb.AppendLine($"APK        : {r.Apk.DexCount} dex / {r.Apk.ClassCount} classes / {r.Apk.MethodCount} methods");
+            sb.AppendLine($"Perms      : {r.Apk.PermissionCount} ({r.Apk.DangerousPermissionCount} dangerous)");
+            sb.AppendLine($"Signature  : {r.Apk.SignatureScheme}");
+        }
         sb.AppendLine();
 
         void Walk(ReportNode n, int depth)
@@ -374,6 +393,10 @@ public partial class MainWindow : Window
                 return;
             case Key.D3:
                 SetTab(2);
+                e.Handled = true;
+                return;
+            case Key.D4:
+                SetTab(3);
                 e.Handled = true;
                 return;
         }

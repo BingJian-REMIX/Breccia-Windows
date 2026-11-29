@@ -363,7 +363,7 @@
                      HorizontalAlignment="Center" Margin="0,0,0,6"/>
           <TextBlock x:Name="DropTitle" Text="Drop EXE / DLL Here" Foreground="#E9EDF5"
                      FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-          <TextBlock x:Name="DropHint" Text="拖入或点击选择  ·  HEADERS / SECTIONS / IMPORTS / RISK / DISASM / STRINGS"
+          <TextBlock x:Name="DropHint" Text="拖入或点击选择  ·  HEADERS / IMPORTS / RISK / DISASM / STRINGS / APK"
                      Foreground="#7C879E" FontSize="11" HorizontalAlignment="Center" Margin="0,8,0,0"/>
         </StackPanel>
       </Border>
@@ -385,6 +385,8 @@
                     Click="TabReverse_Click" ToolTip="反汇编 / 函数 / 字符串 / IAT 交叉引用"/>
             <Button x:Name="TabDynamic" Content="DYNAMIC" Style="{StaticResource TabButton}"
                     Click="TabDynamic_Click" ToolTip="调试器：启动/附加 · 断点 · 单步 · 寄存器 · 内存"/>
+            <Button x:Name="TabApk" Content="APK" Style="{StaticResource TabButton}"
+                    Click="TabApk_Click" ToolTip="APK 静态逆向：Manifest · DEX · 权限 · 签名"/>
           </StackPanel>
           <TextBlock x:Name="ReportMeta" Grid.Column="1" Text="no file loaded" Foreground="#7C879E"
                      FontSize="11" Margin="12,0,0,0" VerticalAlignment="Center"
