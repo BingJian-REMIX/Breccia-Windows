@@ -200,7 +200,13 @@ public sealed class DebugSession : IDisposable
                 Native.DEBUG_ONLY_THIS_PROCESS, IntPtr.Zero, Path.GetDirectoryName(path)!,
                 ref si, out var pi))
         {
-            _startError = Native.LastError("CreateProcess");
+            int win32 = Marshal.GetLastWin32Error();
+            // ERROR_ELEVATION_REQUIRED: the image manifest asks for requireAdministrator.
+            // ShellExecuteEx("runas") would start it elevated but detach it from the debugger,
+            // so fail with an actionable message instead of an empty "no return" UI.
+            _startError = win32 == 740
+                ? "win32 740: target requires administrator. Restart Breccia as administrator, then LAUNCH (or ATTACH an elevated process)."
+                : $"CreateProcess failed (win32 {win32})";
             return false;
         }
         _process = pi.hProcess;

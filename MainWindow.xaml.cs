@@ -63,7 +63,8 @@ public partial class MainWindow : Window
             Foreground = ToneBrush(n.Tone),
             FontFamily = new FontFamily("Consolas"),
             FontSize = 12.5,
-            FontWeight = n.Bold ? FontWeights.SemiBold : FontWeights.Normal
+            FontWeight = n.Bold ? FontWeights.SemiBold : FontWeights.Normal,
+            ToolTip = n.Text.Length > 60 ? n.Text : null
         };
         var item = new TreeViewItem
         {

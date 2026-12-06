@@ -107,6 +107,8 @@ dotnet publish Breccia.csproj -c Release -r win-x64 --self-contained false \
 - 首次异常只对致命码（AV / 非法指令 / 除零 / 特权指令 / fastfail / 加载失败）停下，`0x406D1388`（MSVC 线程命名）这类运行时簿记异常直接放行。
 - 单步用 EFLAGS.TF；步过对 `call` 在下一指令下临时断点，其余指令单步。
 
+**管理员权限目标**：manifest 声明 `requireAdministrator` 的程序（如某些分发工具）无法由未提权的 Breccia 启动——`CreateProcess` 返回 win32 740，DYNAMIC 树会给出明确提示。解决：以管理员身份重启 Breccia 后再 `LAUNCH`；或先手动提权运行目标，再用 `ATTACH` 接管。注意 `ShellExecute("runas")` 启动的提权进程会脱离调试器，不能用于 LAUNCH。
+
 **动态调试会真实执行目标进程。不可信样本请放进虚拟机 / 快照。** 断点写入会改动目标代码页，移除断点或结束会话即还原。
 
 

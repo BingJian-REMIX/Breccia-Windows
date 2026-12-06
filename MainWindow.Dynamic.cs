@@ -101,13 +101,14 @@ public partial class MainWindow
             DynMemCaption.Text = "";
             DynRegCaption.Text = "";
         }
-        if (_treeSig == "idle") return;
-        _treeSig = "idle";
+        string sig = "idle|" + _dynNotice;
+        if (_treeSig == sig) return;
+        _treeSig = sig;
         _lastRev = 0;
         _dynImports.Clear();
-        _dynNotice = "";
 
         var root = new ReportNode { Text = "// NO DEBUG SESSION", Tone = Tone.Muted };
+        if (_dynNotice.Length > 0) root.Add(_dynNotice, Tone.Danger, true);
         root.Add("LAUNCH  调试已加载文件，断在 OEP", Tone.Accent);
         root.Add("ATTACH  接管运行中的 pid", Tone.Accent);
         var warn = root.Group("执行提醒", Tone.Warn);
