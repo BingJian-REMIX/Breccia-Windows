@@ -20,6 +20,9 @@ public sealed class ReResult
     public int SuspiciousStrings { get; set; }
     public int ApiCallSites { get; set; }
     public int ApiCallSiteTotal { get; set; }
+    public bool IsManagedDotNet { get; set; }
+    public int ManagedTypeCount { get; set; }
+    public int ManagedMethodCount { get; set; }
     public string? PackerSignature { get; set; }
 }
 
@@ -127,7 +130,8 @@ public static class ReAnalyzer
         uint entryRva,
         uint machine,
         IReadOnlyList<ImportFunction> imports,
-        IReadOnlyList<ImageImportDescriptor> descriptors)
+        IReadOnlyList<ImageImportDescriptor> descriptors,
+        string? sourcePath = null)
     {
         var result = new ReResult();
         var spans = sections
@@ -197,6 +201,14 @@ public static class ReAnalyzer
         result.ApiCallSites = sensitiveCalls.Count;
         result.PackerSignature = MatchEntrySignature(bytes, spans, entryRva);
 
+        var il = IlAnalyzer.TryAnalyze(bytes, sourcePath);
+        if (il is not null)
+        {
+            result.IsManagedDotNet = true;
+            result.ManagedTypeCount = il.TypeCount;
+            result.ManagedMethodCount = il.MethodCount;
+        }
+
         var strings = ExtractStrings(bytes, spans);
         result.StringTotal = strings.Total;
         result.SuspiciousStrings = strings.Suspicious;
@@ -217,6 +229,9 @@ public static class ReAnalyzer
             $"suspicious: {strings.Suspicious}", strings.Suspicious > 0 ? Tone.Warn : Tone.Muted);
         root.Add($"IAT xrefs   : {sensitiveCalls.Count} sensitive / {apiCalls.Count} total call site(s)",
             sensitiveCalls.Count > 0 ? Tone.Danger : Tone.Muted);
+        if (il is not null)
+            root.Add($"Managed .NET: {il.ModuleName}   {il.TypeCount} types / {il.MethodCount} methods with IL",
+                Tone.Accent, true);
         if (bitness == 0)
             root.Add("Iced 仅覆盖 x86 / x64；当前架构跳过反汇编，仅做字符串与结构分析。", Tone.Warn);
 
@@ -228,6 +243,7 @@ public static class ReAnalyzer
             root.Children.Add(BuildXrefNode(apiCalls, sensitiveCalls));
         }
 
+        if (il is not null) root.Children.Add(il.Node);
         root.Children.Add(BuildStringsNode(strings));
         root.Children.Add(BuildToolchainNode(result.PackerSignature, imports, sections, strings));
         root.Children.Add(BuildRichHeaderNode(bytes));

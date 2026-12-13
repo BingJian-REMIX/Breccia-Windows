@@ -533,7 +533,7 @@ public static class PeAnalyzer
 
         // ---- REVERSE ENGINEERING ----
         var re = ReAnalyzer.Analyze(bytes, sectionInfos, Convert.ToUInt64(oh.ImageBase),
-            oh.AddressOfEntryPoint, machine, imports, descriptors);
+            oh.AddressOfEntryPoint, machine, imports, descriptors, path);
         report.ReNodes = re.Nodes;
         report.ReFunctionCount = re.FunctionCount;
         report.ReInstructionCount = re.InstructionCount;
