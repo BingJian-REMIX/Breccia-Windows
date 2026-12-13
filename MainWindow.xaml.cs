@@ -421,10 +421,59 @@ public partial class MainWindow : Window
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+        if (e.ButtonState != MouseButtonState.Pressed) return;
+        if (e.ClickCount == 2)
+        {
+            ToggleMaximize();
+            return;
+        }
+        if (WindowState == WindowState.Normal) DragMove();
     }
 
     private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void Maximize_Click(object sender, RoutedEventArgs e) => ToggleMaximize();
+
+    private void ToggleMaximize()
+    {
+        WindowState = WindowState == WindowState.Maximized
+            ? WindowState.Normal
+            : WindowState.Maximized;
+    }
+
+    protected override void OnContentRendered(EventArgs e)
+    {
+        base.OnContentRendered(e);
+        ClampToWorkArea();
+    }
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        bool maximized = WindowState == WindowState.Maximized;
+        if (MaximizeButton is not null)
+        {
+            MaximizeButton.Content = maximized ? "\u25A2" : "\u25A1";
+            MaximizeButton.ToolTip = maximized ? "Restore" : "Maximize";
+        }
+        if (!maximized) ClampToWorkArea();
+    }
+
+    private void ClampToWorkArea()
+    {
+        if (WindowState != WindowState.Normal) return;
+
+        var area = SystemParameters.WorkArea;
+        if (area.IsEmpty) return;
+
+        MinWidth = Math.Min(MinWidth, area.Width);
+        MinHeight = Math.Min(MinHeight, area.Height);
+
+        Width = Math.Min(Math.Max(MinWidth, ActualWidth > 0 ? ActualWidth : Width), area.Width);
+        Height = Math.Min(Math.Max(MinHeight, ActualHeight > 0 ? ActualHeight : Height), area.Height);
+        Left = Math.Max(area.Left, Math.Min(Left, area.Right - Width));
+        Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - Height));
+    }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 

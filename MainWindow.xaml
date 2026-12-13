@@ -323,6 +323,8 @@
         </StackPanel>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
           <Button Content="&#x2014;" Style="{StaticResource ChromeButton}" Click="Minimize_Click" ToolTip="Minimize"/>
+          <Button x:Name="MaximizeButton" Content="&#x25A1;" Style="{StaticResource ChromeButton}"
+                  Click="Maximize_Click" ToolTip="Maximize"/>
           <Button Content="&#x2715;" Style="{StaticResource ChromeButton}" Click="Close_Click" ToolTip="Close"/>
         </StackPanel>
         <Rectangle Height="1" Fill="#1B2333" VerticalAlignment="Bottom" IsHitTestVisible="False"/>
