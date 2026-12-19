@@ -13,6 +13,9 @@ public sealed class IlResult
     public int TypeCount { get; init; }
     public int MethodCount { get; init; }
     public string ModuleName { get; init; } = "";
+    public string CSharpSource { get; init; } = "";
+    public string CSharpError { get; init; } = "";
+    public int CSharpLineCount { get; init; }
 }
 
 public static class IlAnalyzer
@@ -21,12 +24,13 @@ public static class IlAnalyzer
     private const int MaxMethodsShown = 16;
     private const int MaxIlLines = 80;
     private const int MaxPseudoLines = 48;
+    private const int MaxCSharpLines = 80;
 
-    public static IlResult? TryAnalyze(byte[] bytes, string? sourcePath = null)
+    public static IlResult? TryAnalyze(byte[] bytes, string? sourcePath = null, bool fullCSharp = true)
     {
         if (bytes.Length < 64) return null;
 
-        var bundle = TryAnalyzeBundle(bytes, sourcePath);
+        var bundle = TryAnalyzeBundle(bytes, sourcePath, fullCSharp);
         if (bundle is not null) return bundle;
 
         try
@@ -39,12 +43,18 @@ public static class IlAnalyzer
 
             var allMethods = types.SelectMany(t => t.Methods).ToList();
             int methodCount = allMethods.Count(m => m.HasBody);
+            var csharp = fullCSharp
+                ? CSharpAnalyzer.TryDecompile(bytes)
+                : new CSharpResult { Skipped = true, Error = "full C# decompilation skipped in batch mode" };
             return new IlResult
             {
                 ModuleName = module.Name,
                 TypeCount = types.Count,
                 MethodCount = methodCount,
-                Node = BuildNode(module, types, allMethods)
+                CSharpSource = csharp.Source,
+                CSharpError = csharp.Error,
+                CSharpLineCount = csharp.LineCount,
+                Node = BuildNode(module, types, allMethods, csharp)
             };
         }
         catch (BadImageFormatException)
@@ -67,7 +77,7 @@ public static class IlAnalyzer
 
     private sealed record BundleEntry(long Offset, long Size, long CompressedSize, byte Type, string Path);
 
-    private static IlResult? TryAnalyzeBundle(byte[] bytes, string? sourcePath)
+    private static IlResult? TryAnalyzeBundle(byte[] bytes, string? sourcePath, bool fullCSharp)
     {
         int sig = IndexOf(bytes, BundleSignature);
         if (sig < 8) return null;
@@ -123,7 +133,7 @@ public static class IlAnalyzer
             byte[]? assembly = ReadBundleEntry(bytes, main);
             if (assembly is null) return null;
 
-            var inner = TryAnalyze(assembly, main.Path);
+            var inner = TryAnalyze(assembly, main.Path, fullCSharp);
             if (inner is null) return null;
 
             var root = new ReportNode
@@ -143,6 +153,9 @@ public static class IlAnalyzer
                 ModuleName = inner.ModuleName,
                 TypeCount = inner.TypeCount,
                 MethodCount = inner.MethodCount,
+                CSharpSource = inner.CSharpSource,
+                CSharpError = inner.CSharpError,
+                CSharpLineCount = inner.CSharpLineCount,
                 Node = root
             };
         }
@@ -217,7 +230,7 @@ public static class IlAnalyzer
         return -1;
     }
 
-    private static ReportNode BuildNode(ModuleDefMD module, List<TypeDef> types, List<MethodDef> methods)
+    private static ReportNode BuildNode(ModuleDefMD module, List<TypeDef> types, List<MethodDef> methods, CSharpResult csharp)
     {
         var root = new ReportNode
         {
@@ -230,7 +243,30 @@ public static class IlAnalyzer
         root.Add($"Assembly  : {asm?.FullName ?? "<module only>"}", Tone.Normal, true);
         root.Add($"Module    : {module.Name}   MVID {module.Mvid}", Tone.Muted);
         root.Add($"Metadata  : {module.RuntimeVersion}   types {types.Count}   methods with body {methods.Count(m => m.HasBody)}", Tone.Muted);
-        root.Add("PSEUDO-C 是从 IL 栈推导的近似代码，用于阅读控制流/调用，不保证可编译。", Tone.Warn);
+        root.Add("C# 源码由 ILSpy 引擎生成，可用 EXPORT CS 导出完整 .cs；下方 PSEUDO-C 为栈推导降级视图。", Tone.Muted);
+
+        var csharpNode = root.Group(
+            $".NET C# / 源码级反编译 [{csharp.LineCount} lines / {csharp.CharCount} chars]",
+            csharp.Ok ? Tone.Accent : Tone.Warn, false);
+        if (csharp.Ok)
+        {
+            csharpNode.Add("ILSpy engine · ICSharpCode.Decompiler · 完整源码请用工具栏 EXPORT CS 导出。", Tone.Muted);
+            string[] lines = csharp.Source.Split('\n');
+            foreach (string line in lines.Take(MaxCSharpLines))
+                csharpNode.Add(line.TrimEnd('\r'), Tone.Normal);
+            if (lines.Length > MaxCSharpLines)
+                csharpNode.Add($"... 另有 {lines.Length - MaxCSharpLines} 行，导出 .cs 查看完整源码", Tone.Muted);
+        }
+        else if (csharp.Skipped)
+        {
+            csharpNode.Add("批量扫描模式：已跳过完整 C# 反编译以控制耗时。", Tone.Warn, true);
+            csharpNode.Add("单文件打开并使用 EXPORT CS 可导出完整源码。", Tone.Muted);
+        }
+        else
+        {
+            csharpNode.Add($"反编译失败：{csharp.Error}", Tone.Danger, true);
+            csharpNode.Add("下方仍提供 IL 与栈推导 PSEUDO-C 作为降级视图。", Tone.Warn);
+        }
 
         var typeNode = root.Group($"TYPE INVENTORY / 类型清单 [{types.Count}]", Tone.Normal, false);
         foreach (var t in types.Take(MaxTypesShown))

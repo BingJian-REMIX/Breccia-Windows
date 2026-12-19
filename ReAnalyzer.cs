@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Iced.Intel;
 using PeNet.Header.Pe;
@@ -36,6 +37,8 @@ public sealed class ReResult
     public bool IsManagedDotNet { get; set; }
     public int ManagedTypeCount { get; set; }
     public int ManagedMethodCount { get; set; }
+    [JsonIgnore] public string? CSharpSource { get; set; }
+    public int CSharpLineCount { get; set; }
     public string? PackerSignature { get; set; }
 }
 
@@ -147,7 +150,8 @@ public static class ReAnalyzer
         uint machine,
         IReadOnlyList<ImportFunction> imports,
         IReadOnlyList<ImageImportDescriptor> descriptors,
-        string? sourcePath = null)
+        string? sourcePath = null,
+        bool fullCSharp = true)
     {
         var result = new ReResult();
         var spans = sections
@@ -217,12 +221,14 @@ public static class ReAnalyzer
         result.ApiCallSites = sensitiveCalls.Count;
         result.PackerSignature = MatchEntrySignature(bytes, spans, entryRva);
 
-        var il = IlAnalyzer.TryAnalyze(bytes, sourcePath);
+        var il = IlAnalyzer.TryAnalyze(bytes, sourcePath, fullCSharp);
         if (il is not null)
         {
             result.IsManagedDotNet = true;
             result.ManagedTypeCount = il.TypeCount;
             result.ManagedMethodCount = il.MethodCount;
+            result.CSharpSource = il.CSharpSource;
+            result.CSharpLineCount = il.CSharpLineCount;
         }
 
         var strings = ExtractStrings(bytes, spans);

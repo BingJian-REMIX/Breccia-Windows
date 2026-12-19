@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="Breccia" Height="780" Width="1160" MinHeight="560" MinWidth="860"
+        Icon="Assets/breccia.ico"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None" AllowsTransparency="True" ResizeMode="CanResize"
         Background="Transparent" FontFamily="Consolas"
@@ -335,6 +336,14 @@
           <Button Content="OPEN  [Ctrl+O]" Style="{StaticResource ToolbarButton}" Click="Open_Click"/>
           <Button Content="EXPORT JSON" Style="{StaticResource ToolbarButton}" Click="ExportJson_Click"/>
           <Button Content="EXPORT TXT" Style="{StaticResource ToolbarButton}" Click="ExportTxt_Click"/>
+          <Button Content="DIFF" Style="{StaticResource ToolbarButton}" Click="Diff_Click"
+                  ToolTip="Compare loaded sample with another file"/>
+          <Button Content="BATCH" Style="{StaticResource ToolbarButton}" Click="Batch_Click"
+                  ToolTip="Batch scan a directory and summarize findings"/>
+          <Button Content="EXPORT WORK" Style="{StaticResource ToolbarButton}" Click="ExportWork_Click"
+                  ToolTip="Export diff or batch workspace report (.txt)"/>
+          <Button Content="EXPORT CS" Style="{StaticResource ToolbarButton}" Click="ExportCSharp_Click"
+                  ToolTip="Export full ILSpy C# source (.cs) for managed assemblies"/>
           <Button Content="EXPORT DOT" Style="{StaticResource ToolbarButton}" Click="ExportDot_Click"
                   ToolTip="导出 CFG 控制流图为 Graphviz DOT 文件"/>
           <Button Content="EXPAND ALL" Style="{StaticResource ToolbarButton}" Click="ExpandAll_Click"/>
@@ -391,6 +400,8 @@
                     Click="TabDynamic_Click" ToolTip="调试器：启动/附加 · 断点 · 单步 · 寄存器 · 内存"/>
             <Button x:Name="TabApk" Content="APK" Style="{StaticResource TabButton}"
                     Click="TabApk_Click" ToolTip="APK 静态逆向：Manifest · DEX · 权限 · 签名"/>
+            <Button x:Name="TabWork" Content="WORK" Style="{StaticResource TabButton}"
+                    Click="TabWork_Click" ToolTip="样本 diff · 批量扫描汇总"/>
           </StackPanel>
           <TextBlock x:Name="ReportMeta" Grid.Column="1" Text="no file loaded" Foreground="#7C879E"
                      FontSize="11" Margin="12,0,0,0" VerticalAlignment="Center"

@@ -72,6 +72,8 @@ public sealed class AnalysisReport
     public string EntryPoint { get; set; } = "";
     public string Subsystem { get; set; } = "";
     public bool IsDotNet { get; set; }
+    public int ManagedTypeCount { get; set; }
+    public int ManagedMethodCount { get; set; }
     public int ImportCount { get; set; }
     public int ExportCount { get; set; }
     public int RiskScore { get; set; }
@@ -88,6 +90,8 @@ public sealed class AnalysisReport
     public int ReCfgBlockCount { get; set; }
     public int ReCfgEdgeCount { get; set; }
     public List<CfgBlock> CfgBlocks { get; set; } = new();
+    [JsonIgnore] public string? CSharpSource { get; set; }
+    public int CSharpLineCount { get; set; }
     public bool IsApk { get; set; }
     public ApkSummary? Apk { get; set; }
     public string ReSummary =>
@@ -144,9 +148,10 @@ public static class PeAnalyzer
     private static readonly string[] InjectionChain =
         { "VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread" };
 
-    public static AnalysisReport Analyze(string path) => Analyze(File.ReadAllBytes(path), path);
+    public static AnalysisReport Analyze(string path, bool fullCSharp = true) =>
+        Analyze(File.ReadAllBytes(path), path, fullCSharp);
 
-    public static AnalysisReport Analyze(byte[] bytes, string path)
+    public static AnalysisReport Analyze(byte[] bytes, string path, bool fullCSharp = true)
     {
         PeFile pe;
         try { pe = new PeFile(bytes); }
@@ -538,7 +543,7 @@ public static class PeAnalyzer
 
         // ---- REVERSE ENGINEERING ----
         var re = ReAnalyzer.Analyze(bytes, sectionInfos, Convert.ToUInt64(oh.ImageBase),
-            oh.AddressOfEntryPoint, machine, imports, descriptors, path);
+            oh.AddressOfEntryPoint, machine, imports, descriptors, path, fullCSharp);
         report.ReNodes = re.Nodes;
         report.ReFunctionCount = re.FunctionCount;
         report.ReInstructionCount = re.InstructionCount;
@@ -547,6 +552,10 @@ public static class PeAnalyzer
         report.ReStringXrefCount = re.StringXrefCount;
         report.ReCfgBlockCount = re.CfgBlockCount;
         report.ReCfgEdgeCount = re.CfgEdgeCount;
+        report.ManagedTypeCount = re.ManagedTypeCount;
+        report.ManagedMethodCount = re.ManagedMethodCount;
+        report.CSharpSource = re.CSharpSource;
+        report.CSharpLineCount = re.CSharpLineCount;
         report.CfgBlocks = re.CfgBlocks;
         findings.AddRange(re.Findings);
 

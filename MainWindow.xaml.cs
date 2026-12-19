@@ -81,6 +81,18 @@ public partial class MainWindow : Window
     {
         if (_activeTab == 2) return;
         ReportTree.Items.Clear();
+        if (_activeTab == 4)
+        {
+            var workspaceSource = _workspaceNodes;
+            if (workspaceSource.Count == 0)
+            {
+                ReportTree.Items.Add(Render(new ReportNode { Text = "// NO WORKSPACE DATA (run DIFF or BATCH)", Tone = Tone.Muted }, false));
+                FilterCount.Text = "";
+                return;
+            }
+            RenderNodes(workspaceSource, filter, false);
+            return;
+        }
         if (_report is null)
         {
             ReportTree.Items.Add(Render(new ReportNode { Text = "// AWAITING FILE ...", Tone = Tone.Muted }, false));
@@ -102,6 +114,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        RenderNodes(source, filter, _activeTab == 1);
+    }
+
+    private void RenderNodes(List<ReportNode> source, string? filter, bool expandReverse)
+    {
         bool searching = !string.IsNullOrWhiteSpace(filter);
         var nodes = searching ? Filter(source, filter!.Trim()) : source;
         int index = 0;
@@ -109,7 +126,7 @@ public partial class MainWindow : Window
         {
             var item = Render(n, searching);
             item.IsExpanded = searching || index < 2;
-            if (_activeTab == 1 && !searching)
+            if (expandReverse && !searching)
             {
                 item.IsExpanded = true;
                 var firstGroup = item.Items.OfType<TreeViewItem>().FirstOrDefault(x => x.HasItems);
@@ -219,6 +236,8 @@ public partial class MainWindow : Window
         TabDynamic.BorderBrush = _activeTab == 2 ? Accent : Brushes.Transparent;
         TabApk.Foreground = _activeTab == 3 ? Accent : Muted;
         TabApk.BorderBrush = _activeTab == 3 ? Accent : Brushes.Transparent;
+        TabWork.Foreground = _activeTab == 4 ? Accent : Muted;
+        TabWork.BorderBrush = _activeTab == 4 ? Accent : Brushes.Transparent;
     }
 
     // ---- commands ----
@@ -306,6 +325,31 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             StatusRight.Text = "DOT export failed: " + ex.Message;
+        }
+    }
+
+    private void ExportCSharp()
+    {
+        if (_report is null || string.IsNullOrEmpty(_report.CSharpSource))
+        {
+            StatusRight.Text = "no C# source to export (load a managed .NET assembly)";
+            return;
+        }
+        var dlg = new SaveFileDialog
+        {
+            Title = "Export decompiled C# source",
+            Filter = "C# source (*.cs)|*.cs|All files (*.*)|*.*",
+            FileName = $"Breccia_{Path.GetFileNameWithoutExtension(_report.FileName)}_decompiled.cs"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            File.WriteAllText(dlg.FileName, _report.CSharpSource, new UTF8Encoding(false));
+            StatusRight.Text = $"C# exported ({_report.CSharpLineCount} lines) -> {Path.GetFileName(dlg.FileName)}";
+        }
+        catch (Exception ex)
+        {
+            StatusRight.Text = "C# export failed: " + ex.Message;
         }
     }
 
@@ -397,6 +441,7 @@ public partial class MainWindow : Window
     private void ExportJson_Click(object sender, RoutedEventArgs e) => Export(true);
     private void ExportTxt_Click(object sender, RoutedEventArgs e) => Export(false);
     private void ExportDot_Click(object sender, RoutedEventArgs e) => ExportCfgDot();
+    private void ExportCSharp_Click(object sender, RoutedEventArgs e) => ExportCSharp();
     private void ExpandAll_Click(object sender, RoutedEventArgs e) => SetExpanded(true);
     private void CollapseAll_Click(object sender, RoutedEventArgs e) => SetExpanded(false);
     private void CopyNode_Click(object sender, RoutedEventArgs e) => CopySelected(false);
@@ -452,6 +497,10 @@ public partial class MainWindow : Window
                 return;
             case Key.D4:
                 SetTab(3);
+                e.Handled = true;
+                return;
+            case Key.D5:
+                SetTab(4);
                 e.Handled = true;
                 return;
         }
