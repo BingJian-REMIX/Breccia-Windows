@@ -8,9 +8,19 @@ namespace Breccia.WPF;
 
 /// <summary>Reverse-engineering pass: disassembly, function/call-graph recovery,
 /// IAT cross-references, string mining, toolchain fingerprints and structural anomalies.</summary>
+public sealed class CfgBlock
+{
+    public string Function { get; set; } = "";
+    public uint StartRva { get; set; }
+    public uint EndRva { get; set; }
+    public int InsnCount { get; set; }
+    public List<uint> Successors { get; set; } = new();
+}
+
 public sealed class ReResult
 {
     public List<ReportNode> Nodes { get; } = new();
+    public List<CfgBlock> CfgBlocks { get; } = new();
     public List<Finding> Findings { get; } = new();
     public int FunctionCount { get; set; }
     public int InstructionCount { get; set; }
@@ -20,6 +30,9 @@ public sealed class ReResult
     public int SuspiciousStrings { get; set; }
     public int ApiCallSites { get; set; }
     public int ApiCallSiteTotal { get; set; }
+    public int StringXrefCount { get; set; }
+    public int CfgBlockCount { get; set; }
+    public int CfgEdgeCount { get; set; }
     public bool IsManagedDotNet { get; set; }
     public int ManagedTypeCount { get; set; }
     public int ManagedMethodCount { get; set; }
@@ -121,6 +134,9 @@ public static class ReAnalyzer
         public int CpuidCount;
         public bool HasRdtsc;
         public uint ByteLength;
+
+        // Per-instruction flow metadata used to split basic blocks for the CFG.
+        public List<(ulong Ip, int Len, FlowControl Flow, ulong Target)> Flow = new();
     }
 
     public static ReResult Analyze(
@@ -213,6 +229,12 @@ public static class ReAnalyzer
         result.StringTotal = strings.Total;
         result.SuspiciousStrings = strings.Suspicious;
 
+        // Cross-reference code sites that reference a mined string's address.
+        var stringXrefs = bitness != 0
+            ? ScanStringXrefs(bytes, spans, imageBase, bitness, funcs)
+            : new List<StringXref>();
+        result.StringXrefCount = stringXrefs.Count;
+
         var root = new ReportNode
         {
             Text = bitness == 0
@@ -229,6 +251,8 @@ public static class ReAnalyzer
             $"suspicious: {strings.Suspicious}", strings.Suspicious > 0 ? Tone.Warn : Tone.Muted);
         root.Add($"IAT xrefs   : {sensitiveCalls.Count} sensitive / {apiCalls.Count} total call site(s)",
             sensitiveCalls.Count > 0 ? Tone.Danger : Tone.Muted);
+        root.Add($"String xrefs: {stringXrefs.Count} code site(s) materialize a mined string address",
+            stringXrefs.Count > 0 ? Tone.Accent : Tone.Muted);
         if (il is not null)
             root.Add($"Managed .NET: {il.ModuleName}   {il.TypeCount} types / {il.MethodCount} methods with IL",
                 Tone.Accent, true);
@@ -241,10 +265,12 @@ public static class ReAnalyzer
             root.Children.Add(BuildFunctionsNode(funcs, discovered));
             root.Children.Add(BuildCallGraphNode(funcs, apiCalls));
             root.Children.Add(BuildXrefNode(apiCalls, sensitiveCalls));
+            root.Children.Add(BuildCfgNode(funcs, entryRva, imageBase, result));
         }
 
         if (il is not null) root.Children.Add(il.Node);
         root.Children.Add(BuildStringsNode(strings));
+        root.Children.Add(BuildStringXrefNode(stringXrefs));
         root.Children.Add(BuildToolchainNode(result.PackerSignature, imports, sections, strings));
         root.Children.Add(BuildRichHeaderNode(bytes));
         root.Children.Add(BuildOverlayNode(bytes, spans));
@@ -482,6 +508,11 @@ public static class ReAnalyzer
             var insn = decoder.Decode();
             if (insn.Code == Code.INVALID) break;
 
+            // Capture control flow for basic-block / CFG reconstruction.
+            ulong branchTarget = insn.IsCallNear || insn.IsJmpShort || insn.IsJmpNear
+                ? insn.NearBranchTarget : 0;
+            fr.Flow.Add((insn.IP, insn.Length, insn.FlowControl, branchTarget));
+
             sb.Clear();
             var output = new StringOutput(sb);
             Formatter.Format(insn, output);
@@ -688,6 +719,263 @@ public static class ReAnalyzer
         return node;
     }
 
+    // ---- control-flow graph ----
+
+    // Split decoded instructions into basic blocks: a leader is the function entry, a branch
+    // target, or the instruction right after a branch/ret/call. Edges are fallthrough plus
+    // resolved direct jump/branch targets. Indirect branches are reported but not linked.
+    private static ReportNode BuildCfgNode(List<FunctionResult> funcs, uint entryRva, ulong imageBase, ReResult result)
+    {
+        var node = new ReportNode
+        {
+            Text = "CFG / 控制流图",
+            Tone = Tone.Accent,
+            Bold = true
+        };
+        if (funcs.Count == 0)
+        {
+            node.Add("(no decoded instructions)", Tone.Muted);
+            return node;
+        }
+
+        foreach (var f in funcs)
+        {
+            var flow = f.Flow;
+            if (flow.Count == 0) continue;
+
+            var leaderSet = new HashSet<ulong> { flow[0].Ip };
+            for (int i = 0; i < flow.Count; i++)
+            {
+                var (ip, len, fc, target) = flow[i];
+                if (fc is FlowControl.ConditionalBranch or FlowControl.UnconditionalBranch &&
+                    target != 0) leaderSet.Add(target);
+                // instruction after a terminating flow is a new leader
+                if (fc is FlowControl.ConditionalBranch or FlowControl.UnconditionalBranch or
+                          FlowControl.Return or FlowControl.Call or FlowControl.IndirectBranch)
+                    if (i + 1 < flow.Count) leaderSet.Add(flow[i + 1].Ip);
+            }
+
+            // Build ordered blocks.
+            var blocks = new List<(ulong Start, ulong End, int Insn, List<ulong> Succ)>();
+            for (int i = 0; i < flow.Count; i++)
+            {
+                if (!leaderSet.Contains(flow[i].Ip)) continue;
+                ulong start = flow[i].Ip;
+                int count = 0;
+                int j = i;
+                var succ = new List<ulong>();
+                ulong end = start;
+                FlowControl lastFlow = FlowControl.Next;
+                for (; j < flow.Count; j++)
+                {
+                    if (j > i && leaderSet.Contains(flow[j].Ip)) break;
+                    var ins = flow[j];
+                    end = ins.Ip + (ulong)ins.Len;
+                    count++;
+                    lastFlow = ins.Flow;
+                    bool term = ins.Flow is FlowControl.ConditionalBranch or FlowControl.UnconditionalBranch
+                        or FlowControl.Return or FlowControl.IndirectBranch;
+                    if (term)
+                    {
+                        if (ins.Flow == FlowControl.ConditionalBranch && ins.Target != 0)
+                            succ.Add(ins.Target);
+                        if (ins.Flow == FlowControl.UnconditionalBranch && ins.Target != 0)
+                            succ.Add(ins.Target);
+                        break;
+                    }
+                    if (ins.Flow == FlowControl.Call && j + 1 < flow.Count)
+                    {
+                        // call splits the block but falls through to next instruction
+                        break;
+                    }
+                }
+                if (j < flow.Count && !succ.Contains(flow[j].Ip) && count > 0 &&
+                    lastFlow is FlowControl.Next or FlowControl.Call)
+                {
+                    // fallthrough to the next leader (ret / unconditional jump already broke out)
+                    succ.Add(flow[j].Ip);
+                }
+                blocks.Add((start, end, count, succ));
+                if (blocks.Count >= 64) break;
+            }
+
+            string label = f.Rva == entryRva ? "ENTRY" : f.Name;
+            var fn = node.Group($"0x{f.Rva:X8}  {label}  blocks {blocks.Count}", Tone.Normal, false);
+            foreach (var (start, end, insn, succ) in blocks)
+            {
+                uint sRva = start >= imageBase ? (uint)(start - imageBase) : 0;
+                string s = succ.Count == 0 ? "-> exit"
+                    : "-> " + string.Join(", ", succ.Select(t => $"0x{(t >= imageBase ? (uint)(t - imageBase) : 0):X8}"));
+                fn.Add($"BB 0x{sRva:X8}-0x{(end >= imageBase ? (uint)(end - imageBase) : 0):X8}  insn {insn,-2}  {s}", Tone.Muted);
+
+                var cb = new CfgBlock
+                {
+                    Function = f.Name,
+                    StartRva = sRva,
+                    EndRva = end >= imageBase ? (uint)(end - imageBase) : 0,
+                    InsnCount = insn,
+                    Successors = succ.Select(t => t >= imageBase ? (uint)(t - imageBase) : 0).ToList()
+                };
+                result.CfgBlocks.Add(cb);
+                result.CfgEdgeCount += cb.Successors.Count;
+            }
+        }
+
+        result.CfgBlockCount = result.CfgBlocks.Count;
+        node.Add($"blocks {result.CfgBlockCount}  edges {result.CfgEdgeCount}", Tone.Muted);
+        node.Add("DOT 导出：工具栏 'EXPORT DOT' 按钮导出 Graphviz 文件；文本替代见各 BB 行。", Tone.Muted);
+        return node;
+    }
+
+
+    // ---- string cross-references ----
+
+    // Decode executable sections and look for instructions that materialize one of the mined
+    // string addresses. x64 uses RIP-relative lea / mov; x86 uses push imm32 / mov imm32.
+    private static List<StringXref> ScanStringXrefs(
+        byte[] bytes, Span[] spans, ulong imageBase, int bitness, List<FunctionResult> funcs)
+    {
+        var hits = new List<StringXref>();
+
+        // VA -> display value. Scan the whole file here (independent of ExtractStrings' display
+        // scan cap) so references into .rdata past the cap are still resolved.
+        var byVa = new Dictionary<ulong, string>();
+        foreach (var s in spans)
+        {
+            if (s.RawSize == 0) continue;
+            long start = s.RawPtr;
+            long end = Math.Min(bytes.Length, (long)s.RawPtr + s.RawSize);
+            int i = (int)start;
+            while (i < end)
+            {
+                if (bytes[i] is < 0x20 or > 0x7E) { i++; continue; }
+                int run = i;
+                while (i < end && bytes[i] is >= 0x20 and <= 0x7E) i++;
+                if (i - run >= 5)
+                {
+                    ulong va = imageBase + s.Va + (uint)(run - start);
+                    if (!byVa.ContainsKey(va))
+                    {
+                        string val = Encoding.ASCII.GetString(bytes, run, Math.Min(i - run, 256));
+                        byVa[va] = val.Length > 48 ? val[..48] + "..." : val;
+                    }
+                }
+                i++;
+            }
+        }
+        if (byVa.Count == 0) return hits;
+
+        // Function lookup by containing range for labeling.
+        uint FuncName(ulong site)
+        {
+            if (site < imageBase) return 0;
+            uint rva = (uint)(site - imageBase);
+            foreach (var f in funcs)
+                if (rva >= f.Rva && rva < f.Rva + Math.Max(f.ByteLength, 1))
+                    return f.Rva;
+            return 0;
+        }
+
+        var seen = new HashSet<(ulong Site, ulong Target)>();
+        const int MaxScanInsns = 400_000;
+        int scanned = 0;
+
+        foreach (var s in spans)
+        {
+            if (!s.Exec || s.RawSize == 0) continue;
+            int avail = (int)Math.Min(s.RawSize, (long)bytes.Length - s.RawPtr);
+            if (avail < 2) continue;
+            var reader = new ByteArrayCodeReader(bytes, (int)s.RawPtr, avail);
+            var decoder = IcedDecoder.Create(bitness, reader, imageBase + s.Va, DecoderOptions.None);
+
+            while (scanned < MaxScanInsns)
+            {
+                var insn = decoder.Decode();
+                scanned++;
+                // Linear sweep hits data/alignment bytes mid-section; skip one byte and resync
+                // instead of aborting the whole section (which yields almost no xrefs).
+                if (insn.Code == Code.INVALID) continue;
+
+                ulong? target = null;
+                string kind = "";
+
+                // RIP/EIP-relative lea reg,[addr] or mov reg,[addr]
+                if (insn.IsIPRelativeMemoryOperand &&
+                    (insn.Mnemonic == Mnemonic.Lea || insn.Mnemonic == Mnemonic.Mov))
+                {
+                    target = insn.IPRelativeMemoryAddress;
+                    kind = insn.Mnemonic == Mnemonic.Lea ? "lea" : "mov[rip]";
+                }
+                // push imm32 / mov reg,imm32 / mov reg,imm64
+                else if (insn.Op0Kind is OpKind.Immediate32 or OpKind.Immediate32to64)
+                {
+                    if (insn.Mnemonic == Mnemonic.Push)
+                    {
+                        target = insn.Op0Kind == OpKind.Immediate32to64
+                            ? (ulong)(long)insn.Immediate32to64
+                            : (ulong)(uint)insn.Immediate32;
+                        kind = "push";
+                    }
+                    else if (insn.Mnemonic == Mnemonic.Mov)
+                    {
+                        target = (uint)insn.Immediate32;
+                        kind = "mov";
+                    }
+                }
+                else if (insn.Op0Kind == OpKind.Immediate64 && insn.Mnemonic == Mnemonic.Mov)
+                {
+                    target = insn.Immediate64;
+                    kind = "mov64";
+                }
+
+                if (target is null || !byVa.ContainsKey(target.Value)) continue;
+                if (!seen.Add((insn.IP, target.Value))) continue;
+
+                uint frva = FuncName(insn.IP);
+                hits.Add(new StringXref
+                {
+                    Site = insn.IP,
+                    Target = target.Value,
+                    StringRva = (uint)(target.Value - imageBase),
+                    SiteRva = insn.IP >= imageBase ? (uint)(insn.IP - imageBase) : 0,
+                    Value = byVa[target.Value],
+                    Kind = kind,
+                    Function = frva == 0 ? "" : $"sub_{frva:X8}"
+                });
+                if (hits.Count >= 2000) return hits;
+            }
+        }
+        return hits;
+    }
+
+    private static ReportNode BuildStringXrefNode(List<StringXref> xrefs)
+    {
+        var node = new ReportNode
+        {
+            Text = "STRING XREFS / 字符串引用点",
+            Tone = xrefs.Count > 0 ? Tone.Accent : Tone.Muted,
+            Bold = true
+        };
+        node.Add($"code sites referencing a mined string: {xrefs.Count}", Tone.Muted);
+        if (xrefs.Count == 0)
+        {
+            node.Add("未定位到代码对字符串地址的直接引用（可能经指针表/加密/动态拼接）", Tone.Muted);
+            return node;
+        }
+
+        foreach (var g in xrefs.GroupBy(x => x.Target).OrderByDescending(g => g.Count()).Take(80))
+        {
+            var first = g.First();
+            var grp = node.Group($"0x{first.StringRva:X8}  \"{first.Value}\"  xrefs {g.Count()}",
+                first.Value.Length > 0 ? Tone.Normal : Tone.Muted, false);
+            foreach (var x in g.Take(8))
+                grp.Add($"{x.Kind,-8} @ 0x{x.Site:X8}" + (x.Function.Length > 0 ? $"  in {x.Function}" : ""),
+                    Tone.Muted);
+        }
+        node.Add("注: 基于线性反汇编的立即数/RIP 相对引用；经寄存器传递或加密的字符串不计入。", Tone.Muted);
+        return node;
+    }
+
     // ---- strings ----
 
     private sealed class StringResult
@@ -696,6 +984,19 @@ public static class ReAnalyzer
         public int Suspicious;
         public int Kept;
         public List<(string Cat, string Value, uint Rva, string Section, Tone Tone, bool Suspicious)> Items = new();
+    }
+
+    // A code site that materializes a string address: push imm32 / mov reg,imm /
+    // RIP-relative lea. Site is the instruction VA, Target the string VA.
+    private sealed class StringXref
+    {
+        public ulong Site;
+        public ulong Target;
+        public uint StringRva;
+        public uint SiteRva;
+        public string Value = "";
+        public string Kind = "";
+        public string Function = "";
     }
 
     private static StringResult ExtractStrings(byte[] bytes, Span[] spans)

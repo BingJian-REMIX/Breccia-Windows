@@ -18,6 +18,19 @@ public sealed class BreakpointInfo
     public string Label { get; set; } = "";
 }
 
+/// <summary>One recorded call into a sensitive API, captured at a pass-through breakpoint.</summary>
+public sealed class ApiTraceRecord
+{
+    public string Dll { get; set; } = "";
+    public string Api { get; set; } = "";
+    public ulong Address { get; set; }
+    public int ThreadId { get; set; }
+    public string Args { get; set; } = "";
+    public string ReturnAddress { get; set; } = "--";
+    public string ReturnValue { get; set; } = "--";
+    public string Time { get; set; } = "";
+}
+
 public sealed class ThreadInfo
 {
     public int Id { get; set; }
@@ -80,6 +93,7 @@ public sealed class DynSnapshot
     public List<ModuleInfo2> Modules { get; set; } = new();
     public List<ThreadInfo> Threads { get; set; } = new();
     public List<BreakpointInfo> Breakpoints { get; set; } = new();
+    public List<ApiTraceRecord> ApiTraces { get; set; } = new();
     public List<string> Log { get; set; } = new();
     public int InstructionCount { get; set; }
 }
@@ -107,6 +121,9 @@ public sealed class DebugSession : IDisposable
     private readonly List<string> _log = new();
     private readonly HashSet<int> _threadIds = new();
     private readonly Dictionary<ulong, Bp> _bps = new();
+    private readonly List<ApiTraceRecord> _apiTraces = new();
+    private readonly Dictionary<ulong, string> _apiTraceLabels = new(); // address -> "DLL!Api"
+    private int _apiTraceArmed;
 
     private Thread? _loop;
     private volatile bool _shutdown;
@@ -358,6 +375,129 @@ public sealed class DebugSession : IDisposable
                 .ToList();
     }
 
+    // ---- API call tracing (pass-through breakpoints on sensitive imports) ----
+
+    /// <summary>Plant non-stopping breakpoints on resolved sensitive API entry points.</summary>
+    public string ArmApiTrace(out int armed)
+    {
+        armed = 0;
+        if (State != DynState.Paused) return "target must be stopped";
+        var imports = ResolveImports(out var err);
+        if (imports.Count == 0) return err.Length > 0 ? err : "no imports resolved";
+
+        var sensitive = imports
+            .Where(i => PeAnalyzer.SensitiveApis.ContainsKey(i.Api) && i.Resolved >= 0x1000)
+            .GroupBy(i => i.Resolved)
+            .ToList();
+
+        foreach (var g in sensitive)
+        {
+            ulong addr = g.Key;
+            if (_bps.ContainsKey(addr)) continue; // don't clobber a user / OEP breakpoint
+            var bytes = ReadMem(addr, 1);
+            if (bytes is null || bytes.Length == 0) continue;
+            string label = "api:" + g.First().Api;
+            var bp = new Bp { Address = addr, Original = bytes[0], Label = label, Armed = false };
+            if (!WriteCode(addr, 0xCC)) continue;
+            lock (_lock)
+            {
+                _bps[addr] = bp;
+                bp.Armed = true;
+                _apiTraceLabels[addr] = $"{g.First().Dll}!{g.First().Api}";
+            }
+            armed++;
+        }
+        _apiTraceArmed = armed;
+        Bump();
+        if (armed > 0) Log($"API trace armed on {armed} sensitive import(s)");
+        return "";
+    }
+
+    public int DisarmApiTrace()
+    {
+        int removed = 0;
+        lock (_lock)
+        {
+            foreach (var addr in _apiTraceLabels.Keys.ToList())
+            {
+                if (_bps.TryGetValue(addr, out var bp))
+                {
+                    if (bp.Armed) RestoreByte(bp);
+                    _bps.Remove(addr);
+                    removed++;
+                }
+            }
+            _apiTraceLabels.Clear();
+        }
+        _apiTraceArmed = 0;
+        Bump();
+        if (removed > 0) Log($"API trace disarmed ({removed} breakpoint(s))");
+        return removed;
+    }
+
+    public int ApiTraceArmedCount => _apiTraceArmed;
+
+    public List<ApiTraceRecord> ApiTraces()
+    {
+        lock (_lock) return _apiTraces.ToList();
+    }
+
+    public void ClearApiTraces()
+    {
+        lock (_lock) _apiTraces.Clear();
+        Bump();
+    }
+
+    // Called on the debug thread when an API trace breakpoint is hit (target stopped at entry).
+    private void RecordApiTrace(Bp hit, int tid, ulong addr)
+    {
+        string label = hit.Label.StartsWith("api:", StringComparison.Ordinal) ? hit.Label[4..] : hit.Label;
+        string dll = "", api = label;
+        if (_apiTraceLabels.TryGetValue(addr, out var full) && full.Contains('!'))
+        {
+            var parts = full.Split('!', 2);
+            dll = parts[0];
+            api = parts[1];
+        }
+
+        var rec = new ApiTraceRecord
+        {
+            Dll = dll, Api = api, Address = addr, ThreadId = tid,
+            Time = DateTime.Now.ToString("HH:mm:ss.fff")
+        };
+
+        var ctx = ReadContext(tid);
+        if (ctx is not null)
+        {
+            var c = ctx.Value;
+            if (Bitness == 64)
+            {
+                rec.Args = $"rcx={c.Rcx:X} rdx={c.Rdx:X} r8={c.R8:X} r9={c.R9:X}";
+                // x64: return address is [rsp] at function entry
+                var sp = ReadMem(c.Rsp, 8);
+                if (sp is not null && sp.Length >= 8)
+                    rec.ReturnAddress = $"0x{BitConverter.ToUInt64(sp, 0):X}";
+            }
+            else
+            {
+                // x86 stdcall/cdecl: first args on stack at [esp+4], [esp+8], ...
+                var sp = ReadMem(c.Esp, 32);
+                if (sp is not null && sp.Length >= 20)
+                    rec.Args = $"arg1=0x{BitConverter.ToUInt32(sp, 4):X} arg2=0x{BitConverter.ToUInt32(sp, 8):X} " +
+                               $"arg3=0x{BitConverter.ToUInt32(sp, 12):X} arg4=0x{BitConverter.ToUInt32(sp, 16):X}";
+                if (sp is not null && sp.Length >= 4)
+                    rec.ReturnAddress = $"0x{BitConverter.ToUInt32(sp, 0):X}";
+            }
+        }
+
+        lock (_lock)
+        {
+            _apiTraces.Add(rec);
+            if (_apiTraces.Count > 500) _apiTraces.RemoveAt(0);
+        }
+        Bump();
+    }
+
     // ---- inspection ----
 
     public List<ModuleInfo2> Modules()
@@ -411,7 +551,11 @@ public sealed class DebugSession : IDisposable
             InstructionCount = InstructionCount,
             Flags = ""
         };
-        lock (_lock) snap.Log = _log.ToList();
+        lock (_lock)
+        {
+            snap.Log = _log.ToList();
+            snap.ApiTraces = _apiTraces.ToList();
+        }
         snap.Breakpoints = Breakpoints();
         snap.Modules = Modules();
         snap.Threads = Threads();
@@ -721,6 +865,20 @@ public sealed class DebugSession : IDisposable
 
             if (hit is not null)
             {
+                // API trace breakpoints are pass-through: log the call, restore/re-arm, and
+                // continue without stopping the debugger UI.
+                if (hit.Label.StartsWith("api:", StringComparison.Ordinal) && !hit.Temp)
+                {
+                    RecordApiTrace(hit, (int)ev.dwThreadId, addr);
+                    RestoreByte(hit);
+                    SetPc((int)ev.dwThreadId, addr);
+                    _reArmAt = addr;
+                    _reArmBp = hit;
+                    SetTrapFlag((int)ev.dwThreadId);
+                    _phase = Phase.StepPastRun;
+                    return false; // auto-continue; StepPastRun re-arms on the single-step event
+                }
+
                 RestoreByte(hit);
                 SetPc((int)ev.dwThreadId, addr);
                 if (hit.Temp)
@@ -1248,6 +1406,8 @@ public sealed class DebugSession : IDisposable
 
     private void Cleanup()
     {
+        _apiTraceLabels.Clear();
+        _apiTraceArmed = 0;
         State = _exitSeen ? DynState.Exited : DynState.Failed;
         if (!_exitSeen) _stopReason = "debug loop ended";
         lock (_lock) _threadIds.Clear();

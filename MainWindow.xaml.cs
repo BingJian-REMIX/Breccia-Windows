@@ -169,7 +169,8 @@ public partial class MainWindow : Window
             StatusRight.Text = report.IsApk
                 ? $"{report.FileSize:N0} B  |  risk {report.RiskScore}/100 {report.RiskLevel}  |  {report.Apk!.NativeLibCount} .so  |  {sw.ElapsedMilliseconds} ms"
                 : $"{report.FileSize:N0} B  |  risk {report.RiskScore}/100 {report.RiskLevel}  |  " +
-                  $"{report.ReInstructionCount} insn  |  {sw.ElapsedMilliseconds} ms";
+                  $"{report.ReInstructionCount} insn / {report.ReStringXrefCount} str-xref / " +
+                  $"{report.ReCfgBlockCount} CFG blocks  |  {sw.ElapsedMilliseconds} ms";
         }
         catch (Exception ex)
         {
@@ -258,6 +259,58 @@ public partial class MainWindow : Window
         StatusRight.Text = "exported -> " + dlg.FileName;
     }
 
+    private void ExportCfgDot()
+    {
+        if (_report is null || _report.CfgBlocks.Count == 0)
+        {
+            StatusRight.Text = "no CFG data to export (load a PE with REVERSE data)";
+            return;
+        }
+        var dlg = new SaveFileDialog
+        {
+            Title = "Export CFG (Graphviz DOT)",
+            Filter = "DOT graph (*.dot)|*.dot|All files (*.*)|*.*",
+            FileName = $"Breccia_{Path.GetFileNameWithoutExtension(_report.FileName)}_cfg_{DateTime.Now:yyyyMMdd_HHmmss}.dot"
+        };
+        if (dlg.ShowDialog(this) != true) return;
+
+        var sb = new StringBuilder();
+        sb.AppendLine("digraph BrecciaCFG {");
+        sb.AppendLine("  rankdir=TB;");
+        sb.AppendLine("  node [shape=box, fontname=\"Consolas\", fontsize=10];");
+        int cluster = 0;
+        foreach (var g in _report.CfgBlocks.GroupBy(b => b.Function))
+        {
+            sb.AppendLine($"  subgraph cluster_{cluster} {{");
+            sb.AppendLine($"    label=\"{Esc(g.Key)}\"; color=\"#243049\";");
+            foreach (var b in g)
+            {
+                string id = $"b_{b.StartRva:X8}";
+                sb.AppendLine($"    {id} [label=\"0x{b.StartRva:X8}\\ninsn {b.InsnCount}\"];");
+            }
+            foreach (var b in g)
+            {
+                string from = $"b_{b.StartRva:X8}";
+                foreach (var s in b.Successors.Distinct())
+                    sb.AppendLine($"    {from} -> b_{s:X8};");
+            }
+            sb.AppendLine("  }");
+            cluster++;
+        }
+        sb.AppendLine("}");
+        try
+        {
+            File.WriteAllText(dlg.FileName, sb.ToString(), Encoding.UTF8);
+            StatusRight.Text = $"CFG exported ({_report.CfgBlocks.Count} blocks) -> {Path.GetFileName(dlg.FileName)}";
+        }
+        catch (Exception ex)
+        {
+            StatusRight.Text = "DOT export failed: " + ex.Message;
+        }
+    }
+
+    private static string Esc(string s) => s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+
     private static string ToPlainText(AnalysisReport r)
     {
         var sb = new StringBuilder();
@@ -343,6 +396,7 @@ public partial class MainWindow : Window
     private void Open_Click(object sender, RoutedEventArgs e) => OpenFile();
     private void ExportJson_Click(object sender, RoutedEventArgs e) => Export(true);
     private void ExportTxt_Click(object sender, RoutedEventArgs e) => Export(false);
+    private void ExportDot_Click(object sender, RoutedEventArgs e) => ExportCfgDot();
     private void ExpandAll_Click(object sender, RoutedEventArgs e) => SetExpanded(true);
     private void CollapseAll_Click(object sender, RoutedEventArgs e) => SetExpanded(false);
     private void CopyNode_Click(object sender, RoutedEventArgs e) => CopySelected(false);

@@ -74,7 +74,7 @@ public partial class MainWindow
         int rev = _session.Revision;
         // State / stop reason can flip without a revision bump from the debug thread:
         // include them in the signature so the left tree never shows a stale state.
-        string treeSig = $"{rev}|{snap.State}|{snap.StopReason}|{_dynNotice}|{_dynImports.Count}";
+        string treeSig = $"{rev}|{snap.State}|{snap.StopReason}|{_dynNotice}|{_dynImports.Count}|{snap.ApiTraces.Count}";
         if (treeSig != _treeSig)
         {
             _treeSig = treeSig;
@@ -251,6 +251,19 @@ public partial class MainWindow
             }
         }
 
+        int armed = _session?.ApiTraceArmedCount ?? 0;
+        var trace = root.Group($"API TRACE  {snap.ApiTraces.Count} call(s)  [{armed} bp armed]",
+            snap.ApiTraces.Count > 0 ? Tone.Danger : Tone.Muted);
+        if (snap.ApiTraces.Count == 0)
+            trace.Add("点 TRACE 在敏感 API 入口下穿越断点；运行时自动记录参数并返回地址", Tone.Muted);
+        foreach (var t in snap.ApiTraces.AsEnumerable().Reverse().Take(80))
+        {
+            var call = trace.Group($"{t.Time}  {t.Dll}!{t.Api}  tid {t.ThreadId}  @ 0x{t.Address:X}",
+                Tone.Danger, false);
+            call.Add($"args : {t.Args}", Tone.Normal);
+            call.Add($"ret  : {t.ReturnAddress}", Tone.Muted);
+        }
+
         var events = root.Group($"EVENTS  {snap.Log.Count}", Tone.Muted);
         foreach (var line in snap.Log.AsEnumerable().Reverse().Take(60))
             events.Add(line, line.Contains("exception", StringComparison.OrdinalIgnoreCase) ? Tone.Warn : Tone.Muted);
@@ -382,6 +395,24 @@ public partial class MainWindow
         var list = _session.ResolveImports(out var err);
         _dynNotice = err.Length > 0 ? "IAT: " + err : $"IAT: {list.Count} slots resolved";
         _dynImports = list;
+        _lastRev = -1;
+        RefreshDynamic();
+    }
+
+    private void DynTrace_Click(object sender, RoutedEventArgs e)
+    {
+        if (_session is null) { _dynNotice = "no session"; _lastRev = -1; RenderDynIdle(); return; }
+        if (_session.ApiTraceArmedCount > 0)
+        {
+            int removed = _session.DisarmApiTrace();
+            _dynNotice = $"API trace disarmed ({removed} breakpoint(s))";
+        }
+        else
+        {
+            var err = _session.ArmApiTrace(out int armed);
+            _dynNotice = err.Length > 0 ? "trace: " + err
+                : $"API trace armed on {armed} sensitive API(s); RUN to record calls";
+        }
         _lastRev = -1;
         RefreshDynamic();
     }

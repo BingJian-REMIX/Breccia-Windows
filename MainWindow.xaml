@@ -335,6 +335,8 @@
           <Button Content="OPEN  [Ctrl+O]" Style="{StaticResource ToolbarButton}" Click="Open_Click"/>
           <Button Content="EXPORT JSON" Style="{StaticResource ToolbarButton}" Click="ExportJson_Click"/>
           <Button Content="EXPORT TXT" Style="{StaticResource ToolbarButton}" Click="ExportTxt_Click"/>
+          <Button Content="EXPORT DOT" Style="{StaticResource ToolbarButton}" Click="ExportDot_Click"
+                  ToolTip="导出 CFG 控制流图为 Graphviz DOT 文件"/>
           <Button Content="EXPAND ALL" Style="{StaticResource ToolbarButton}" Click="ExpandAll_Click"/>
           <Button Content="COLLAPSE ALL" Style="{StaticResource ToolbarButton}" Click="CollapseAll_Click"/>
         </StackPanel>
@@ -430,6 +432,8 @@
               <Button Content="GO" Style="{StaticResource DynButton}" Click="DynGo_Click"/>
               <Button Content="IAT" Style="{StaticResource DynButton}" Click="DynIat_Click"
                       ToolTip="Resolve the in-memory import table and verify each target's owning module"/>
+              <Button x:Name="DynTraceBtn" Content="TRACE" Style="{StaticResource DynButton}" Click="DynTrace_Click"
+                      ToolTip="Arm/disarm pass-through breakpoints on sensitive APIs and record calls"/>
               <Button Content="DUMP" Style="{StaticResource DynButton}" Click="DynDump_Click"
                       ToolTip="Dump the committed region around the cursor to a file"/>
             </StackPanel>

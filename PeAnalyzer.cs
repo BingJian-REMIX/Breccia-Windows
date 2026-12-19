@@ -84,10 +84,15 @@ public sealed class AnalysisReport
     public int ReInstructionCount { get; set; }
     public int ReStringCount { get; set; }
     public int ReXrefCount { get; set; }
+    public int ReStringXrefCount { get; set; }
+    public int ReCfgBlockCount { get; set; }
+    public int ReCfgEdgeCount { get; set; }
+    public List<CfgBlock> CfgBlocks { get; set; } = new();
     public bool IsApk { get; set; }
     public ApkSummary? Apk { get; set; }
     public string ReSummary =>
-        $"{ReFunctionCount} functions / {ReInstructionCount} instructions / {ReStringCount} strings / {ReXrefCount} sensitive xrefs";
+        $"{ReFunctionCount} functions / {ReInstructionCount} instructions / {ReStringCount} strings / " +
+        $"{ReXrefCount} sensitive xrefs / {ReStringXrefCount} string xrefs / {ReCfgBlockCount} CFG blocks";
 }
 
 public static class PeAnalyzer
@@ -539,6 +544,10 @@ public static class PeAnalyzer
         report.ReInstructionCount = re.InstructionCount;
         report.ReStringCount = re.StringTotal;
         report.ReXrefCount = re.ApiCallSites;
+        report.ReStringXrefCount = re.StringXrefCount;
+        report.ReCfgBlockCount = re.CfgBlockCount;
+        report.ReCfgEdgeCount = re.CfgEdgeCount;
+        report.CfgBlocks = re.CfgBlocks;
         findings.AddRange(re.Findings);
 
         // ---- RISK RULES ----
